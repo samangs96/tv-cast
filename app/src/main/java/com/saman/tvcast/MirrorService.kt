@@ -26,6 +26,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.SystemClock
 import android.util.DisplayMetrics
 import android.view.Display
 import android.view.Surface
@@ -104,6 +105,9 @@ class MirrorService : Service() {
     /** Phone media volume step held while mirroring: 1 lets both volume buttons be noticed. */
     private var baseIndex = 0
     private var volumeReceiver: BroadcastReceiver? = null
+    /** Volume changes before this time are our own, not a button press. */
+    @Volatile
+    private var selfChangeUntil = 0L
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -396,7 +400,7 @@ class MirrorService : Service() {
             savedVolume = -1
             return
         }
-        forceMute()
+        forceMute(resetStep = true)
         main.removeCallbacks(keepMuted)
         main.postDelayed(keepMuted, 700)
     }
@@ -406,18 +410,27 @@ class MirrorService : Service() {
      * the sound back when audio capture starts or when an app like YouTube resumes, so
      * this is repeated while mirroring runs.
      */
-    private fun forceMute() {
+    private fun forceMute(resetStep: Boolean = false) {
         try {
             val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
-            if (Build.VERSION.SDK_INT >= 23 && !am.isStreamMute(AudioManager.STREAM_MUSIC)) {
-                am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_MUTE, 0)
-            }
-            if (am.getStreamVolume(AudioManager.STREAM_MUSIC) != baseIndex) {
-                am.setStreamVolume(AudioManager.STREAM_MUSIC, baseIndex, 0)
-                // Setting a non-zero step can lift the mute: put it back.
-                if (Build.VERSION.SDK_INT >= 23 && !am.isStreamMute(AudioManager.STREAM_MUSIC)) {
-                    am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_MUTE, 0)
+            if (Build.VERSION.SDK_INT < 23) {
+                if (am.getStreamVolume(AudioManager.STREAM_MUSIC) > 0) {
+                    selfChangeUntil = SystemClock.uptimeMillis() + 500
+                    am.setStreamVolume(AudioManager.STREAM_MUSIC, 0, 0)
                 }
+                return
+            }
+            // A muted stream reports step 0, so it is left alone unless a button press
+            // moved it (resetStep) or something un-muted it. Otherwise nothing is touched,
+            // and the phone's volume bar stays still.
+            val muted = am.isStreamMute(AudioManager.STREAM_MUSIC)
+            if (muted && !resetStep) return
+            selfChangeUntil = SystemClock.uptimeMillis() + 500
+            if (resetStep || am.getStreamVolume(AudioManager.STREAM_MUSIC) != baseIndex) {
+                am.setStreamVolume(AudioManager.STREAM_MUSIC, baseIndex, 0)
+            }
+            if (!am.isStreamMute(AudioManager.STREAM_MUSIC)) {
+                am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_MUTE, 0)
             }
         } catch (_: Exception) {
         }
@@ -440,10 +453,11 @@ class MirrorService : Service() {
             override fun onReceive(context: Context, intent: Intent) {
                 if (savedVolume < 0 || stopping) return
                 if (intent.getIntExtra(EXTRA_STREAM_TYPE, -1) != AudioManager.STREAM_MUSIC) return
+                if (SystemClock.uptimeMillis() < selfChangeUntil) return // our own change
                 val value = intent.getIntExtra(EXTRA_STREAM_VALUE, baseIndex)
-                if (value == baseIndex) return // our own reset
+                if (value == baseIndex) return
                 command(if (value > baseIndex) "vol:+" else "vol:-")
-                forceMute()
+                forceMute(resetStep = true)
             }
         }
         try {
