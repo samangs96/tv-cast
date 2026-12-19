@@ -338,6 +338,14 @@
             android:text="موقع میرور، صدای گوشی قطع بشه (صدا فقط از تلویزیون)"
             android:textColor="@color/text" />
 
+        <CheckBox
+            android:id="@+id/chkVolKeys"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:checked="true"
+            android:text="موقع میرور، دکمه‌های صدای گوشی صدای تلویزیون رو کم و زیاد کنن"
+            android:textColor="@color/text" />
+
         <Button
             android:id="@+id/btnQuality"
             android:layout_width="match_parent"

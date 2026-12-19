@@ -3,7 +3,9 @@ package com.saman.tvcast
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.IntentFilter
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
@@ -45,6 +47,10 @@ class MirrorService : Service() {
         const val EXTRA_HOST = "host"
         const val EXTRA_MUTE = "mute"
         const val EXTRA_QUALITY = "quality"
+        const val EXTRA_VOLKEYS = "volkeys"
+        private const val VOLUME_CHANGED = "android.media.VOLUME_CHANGED_ACTION"
+        private const val EXTRA_STREAM_TYPE = "android.media.EXTRA_VOLUME_STREAM_TYPE"
+        private const val EXTRA_STREAM_VALUE = "android.media.EXTRA_VOLUME_STREAM_VALUE"
 
         /** Mirror quality presets: long side, short side, bitrate. */
         val QUALITIES = arrayOf(
@@ -95,6 +101,9 @@ class MirrorService : Service() {
     private var curH = 0
     private var dpi = 320
     private var savedVolume = -1
+    /** Phone media volume step held while mirroring: 1 lets both volume buttons be noticed. */
+    private var baseIndex = 0
+    private var volumeReceiver: BroadcastReceiver? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -121,7 +130,9 @@ class MirrorService : Service() {
         bitrate = q.third
         startInForeground(audioOk)
         if (audioOk && intent?.getBooleanExtra(EXTRA_MUTE, true) == true) {
+            baseIndex = if (intent.getBooleanExtra(EXTRA_VOLKEYS, true)) 1 else 0
             mutePhone()
+            if (baseIndex > 0) watchVolumeKeys()
             toast("صدای گوشی قطع شد؛ صدا فقط از تلویزیون میاد")
         } else if (!audioOk) {
             toast("اجازهٔ «ضبط صدا» داده نشده؛ صدا به تلویزیون نمی‌ره")
@@ -401,8 +412,12 @@ class MirrorService : Service() {
             if (Build.VERSION.SDK_INT >= 23 && !am.isStreamMute(AudioManager.STREAM_MUSIC)) {
                 am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_MUTE, 0)
             }
-            if (am.getStreamVolume(AudioManager.STREAM_MUSIC) > 0) {
-                am.setStreamVolume(AudioManager.STREAM_MUSIC, 0, 0)
+            if (am.getStreamVolume(AudioManager.STREAM_MUSIC) != baseIndex) {
+                am.setStreamVolume(AudioManager.STREAM_MUSIC, baseIndex, 0)
+                // Setting a non-zero step can lift the mute: put it back.
+                if (Build.VERSION.SDK_INT >= 23 && !am.isStreamMute(AudioManager.STREAM_MUSIC)) {
+                    am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_MUTE, 0)
+                }
             }
         } catch (_: Exception) {
         }
@@ -416,7 +431,37 @@ class MirrorService : Service() {
         }
     }
 
+    /**
+     * The phone's volume buttons move its (muted) media volume one step away from
+     * [baseIndex]. That change is passed on to the TV and the phone is put straight back.
+     */
+    private fun watchVolumeKeys() {
+        val r = object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) {
+                if (savedVolume < 0 || stopping) return
+                if (intent.getIntExtra(EXTRA_STREAM_TYPE, -1) != AudioManager.STREAM_MUSIC) return
+                val value = intent.getIntExtra(EXTRA_STREAM_VALUE, baseIndex)
+                if (value == baseIndex) return // our own reset
+                command(if (value > baseIndex) "vol:+" else "vol:-")
+                forceMute()
+            }
+        }
+        try {
+            val f = IntentFilter(VOLUME_CHANGED)
+            if (Build.VERSION.SDK_INT >= 33) registerReceiver(r, f, Context.RECEIVER_NOT_EXPORTED) else registerReceiver(r, f)
+            volumeReceiver = r
+        } catch (_: Exception) {
+        }
+    }
+
     private fun restorePhoneVolume() {
+        volumeReceiver?.let {
+            try {
+                unregisterReceiver(it)
+            } catch (_: Exception) {
+            }
+        }
+        volumeReceiver = null
         main.removeCallbacks(keepMuted)
         if (savedVolume < 0) return
         try {

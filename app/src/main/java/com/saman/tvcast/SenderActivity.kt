@@ -127,6 +127,9 @@ class SenderActivity : Activity() {
         val muteBox = findViewById<CheckBox>(R.id.chkMute)
         muteBox.isChecked = Prefs.mutePhone(this)
         muteBox.setOnCheckedChangeListener { _, checked -> Prefs.setMutePhone(this, checked) }
+        val keysBox = findViewById<CheckBox>(R.id.chkVolKeys)
+        keysBox.isChecked = Prefs.volumeKeys(this)
+        keysBox.setOnCheckedChangeListener { _, checked -> Prefs.setVolumeKeys(this, checked) }
         renderQuality()
         btnQuality.setOnClickListener {
             Prefs.setQuality(this, (Prefs.quality(this) + 1) % QUALITY_NAMES.size)
@@ -608,6 +611,7 @@ class SenderActivity : Activity() {
                         .putExtra(MirrorService.EXTRA_HOST, tv.host)
                         .putExtra(MirrorService.EXTRA_MUTE, Prefs.mutePhone(this))
                         .putExtra(MirrorService.EXTRA_QUALITY, Prefs.quality(this))
+                        .putExtra(MirrorService.EXTRA_VOLKEYS, Prefs.volumeKeys(this))
                     if (Build.VERSION.SDK_INT >= 26) startForegroundService(i) else startService(i)
                 } else {
                     toast("میرور لغو شد")

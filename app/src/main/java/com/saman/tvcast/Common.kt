@@ -209,6 +209,9 @@ object Prefs {
     fun audioShiftMs(ctx: Context): Int = p(ctx).getInt("audioShiftMs", 0)
     fun setAudioShiftMs(ctx: Context, v: Int) = p(ctx).edit().putInt("audioShiftMs", v).apply()
 
+    fun volumeKeys(ctx: Context): Boolean = p(ctx).getBoolean("volumeKeys", true)
+    fun setVolumeKeys(ctx: Context, v: Boolean) = p(ctx).edit().putBoolean("volumeKeys", v).apply()
+
     fun quality(ctx: Context): Int = p(ctx).getInt("quality", 1)
     fun setQuality(ctx: Context, q: Int) = p(ctx).edit().putInt("quality", q).apply()
 

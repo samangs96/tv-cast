@@ -11,8 +11,8 @@ android {
         applicationId = "com.saman.tvcast"
         minSdk = 21
         targetSdk = 34
-        versionCode = 6
-        versionName = "1.4.1"
+        versionCode = 7
+        versionName = "1.5"
     }
 
     // One fixed debug-style key (like Android's own debug.keystore, not a secret), so that
