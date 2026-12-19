@@ -3,6 +3,7 @@ package com.saman.tvcast
 import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -14,6 +15,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.Parcelable
 import android.view.View
 import android.widget.Button
 import android.widget.CheckBox
@@ -25,7 +27,7 @@ import android.widget.Toast
 import org.json.JSONObject
 import java.net.Inet4Address
 
-/** Runs on the phone/tablet: finds the TV box and sends a video file or the screen. */
+/** Runs on the phone/tablet: finds the TV box and sends videos, links or the screen. */
 class SenderActivity : Activity() {
 
     private data class Tv(val name: String, val host: String)
@@ -35,6 +37,8 @@ class SenderActivity : Activity() {
         private const val REQ_SUB = 2
         private const val REQ_PROJECTION = 3
         private const val REQ_PERMS = 4
+        private val QUALITY_NAMES = arrayOf("روان (720p)", "معمولی (1080p)", "بالا (1080p پرحجم)")
+        private val URL_REGEX = Regex("https?://\\S+")
     }
 
     private val main = Handler(Looper.getMainLooper())
@@ -46,19 +50,26 @@ class SenderActivity : Activity() {
     private val resolveQueue = ArrayDeque<NsdServiceInfo>()
     private var resolving = false
 
-    private var pendingVideo: Uri? = null
+    private var pendingVideos: List<Uri> = emptyList()
+    /** Something shared from another app, waiting until a TV is chosen. */
+    private var pendingShare: (() -> Unit)? = null
     private var askedPerms = false
+    /** TVs we already asked about in this screen, so the question is not repeated. */
+    private val asked = HashSet<String>()
     private var userSeeking = false
 
     private lateinit var devicesList: LinearLayout
     private lateinit var searchText: TextView
     private lateinit var selectedText: TextView
-    private lateinit var btnStopMirror: Button
+    private lateinit var mirrorPanel: LinearLayout
     private lateinit var remotePanel: LinearLayout
     private lateinit var nowPlaying: TextView
+    private lateinit var trackInfo: TextView
     private lateinit var seek: SeekBar
     private lateinit var timeText: TextView
     private lateinit var btnPlayPause: Button
+    private lateinit var playlistRow: LinearLayout
+    private lateinit var btnQuality: Button
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -67,17 +78,22 @@ class SenderActivity : Activity() {
         devicesList = findViewById(R.id.devicesList)
         searchText = findViewById(R.id.searchText)
         selectedText = findViewById(R.id.selectedText)
-        btnStopMirror = findViewById(R.id.btnStopMirror)
+        mirrorPanel = findViewById(R.id.mirrorPanel)
         remotePanel = findViewById(R.id.remotePanel)
         nowPlaying = findViewById(R.id.nowPlaying)
+        trackInfo = findViewById(R.id.trackInfo)
         seek = findViewById(R.id.seek)
         timeText = findViewById(R.id.timeText)
         btnPlayPause = findViewById(R.id.btnPlayPause)
+        playlistRow = findViewById(R.id.playlistRow)
+        btnQuality = findViewById(R.id.btnQuality)
 
         Prefs.lastHost(this)?.let { host ->
-            val tv = Tv(Prefs.lastName(this), host)
-            tvs[host] = tv
-            selected = tv
+            if (Prefs.isTrustedTv(this, host)) {
+                val tv = Tv(Prefs.lastName(this), host)
+                tvs[host] = tv
+                selected = tv
+            }
         }
         renderDevices()
 
@@ -89,22 +105,42 @@ class SenderActivity : Activity() {
             } else {
                 val tv = Tv("تلویزیون ($ip)", ip)
                 tvs[ip] = tv
-                select(tv)
+                renderDevices()
+                askConnect(tv)
             }
         }
 
         findViewById<Button>(R.id.btnSendFile).setOnClickListener { pickVideo() }
+        findViewById<Button>(R.id.btnSendLink).setOnClickListener { askLink() }
         findViewById<Button>(R.id.btnMirror).setOnClickListener { startMirrorFlow() }
+
         val muteBox = findViewById<CheckBox>(R.id.chkMute)
         muteBox.isChecked = Prefs.mutePhone(this)
         muteBox.setOnCheckedChangeListener { _, checked -> Prefs.setMutePhone(this, checked) }
-        btnStopMirror.setOnClickListener {
+        renderQuality()
+        btnQuality.setOnClickListener {
+            Prefs.setQuality(this, (Prefs.quality(this) + 1) % QUALITY_NAMES.size)
+            renderQuality()
+            if (MirrorService.running) toast("کیفیت جدید از میرور بعدی اعمال می‌شه")
+        }
+
+        findViewById<Button>(R.id.btnStopMirror).setOnClickListener {
             startService(Intent(this, MirrorService::class.java).setAction(MirrorService.ACTION_STOP))
         }
+        findViewById<Button>(R.id.btnMVolDown).setOnClickListener { MirrorService.command("vol:-") }
+        findViewById<Button>(R.id.btnMVolUp).setOnClickListener { MirrorService.command("vol:+") }
 
         findViewById<Button>(R.id.btnBack10).setOnClickListener { CastService.command("rel:-10000") }
         findViewById<Button>(R.id.btnFwd10).setOnClickListener { CastService.command("rel:30000") }
         btnPlayPause.setOnClickListener { CastService.command("toggle") }
+        findViewById<Button>(R.id.btnPrev).setOnClickListener { CastService.command("prev") }
+        findViewById<Button>(R.id.btnNext).setOnClickListener { CastService.command("next") }
+        findViewById<Button>(R.id.btnAudio).setOnClickListener { CastService.command("audio") }
+        findViewById<Button>(R.id.btnSubs).setOnClickListener { CastService.command("subs") }
+        findViewById<Button>(R.id.btnSubSmaller).setOnClickListener { CastService.command("subsize:-") }
+        findViewById<Button>(R.id.btnSubBigger).setOnClickListener { CastService.command("subsize:+") }
+        findViewById<Button>(R.id.btnVolDown).setOnClickListener { CastService.command("vol:-") }
+        findViewById<Button>(R.id.btnVolUp).setOnClickListener { CastService.command("vol:+") }
         findViewById<Button>(R.id.btnStopCast).setOnClickListener {
             startService(Intent(this, CastService::class.java).setAction(CastService.ACTION_STOP))
         }
@@ -129,6 +165,13 @@ class SenderActivity : Activity() {
             startActivity(Intent(this, MainActivity::class.java).putExtra("choose", true))
             finish()
         }
+
+        handleShare(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        handleShare(intent)
     }
 
     override fun onResume() {
@@ -144,6 +187,41 @@ class SenderActivity : Activity() {
         Bus.onStatus = null
         stopDiscovery()
         super.onPause()
+    }
+
+    // ---------------------------------------------------------------- shared from other apps
+
+    @Suppress("DEPRECATION")
+    private fun handleShare(i: Intent?) {
+        if (i == null) return
+        val action = i.action
+        if (action != Intent.ACTION_SEND && action != Intent.ACTION_SEND_MULTIPLE) return
+        val uris = ArrayList<Uri>()
+        if (action == Intent.ACTION_SEND) {
+            (i.getParcelableExtra<Parcelable>(Intent.EXTRA_STREAM) as? Uri)?.let { uris.add(it) }
+        } else {
+            i.getParcelableArrayListExtra<Parcelable>(Intent.EXTRA_STREAM)?.forEach { p ->
+                (p as? Uri)?.let { uris.add(it) }
+            }
+        }
+        val text = i.getStringExtra(Intent.EXTRA_TEXT)
+        i.action = null // handle once
+
+        val job: (() -> Unit)? = when {
+            uris.isNotEmpty() -> { -> castFiles(sortByName(uris), null) }
+            text != null -> URL_REGEX.find(text)?.value?.let { url -> { castLink(url) } }
+            else -> null
+        }
+        if (job == null) {
+            toast("چیزی برای پخش پیدا نشد")
+            return
+        }
+        if (selected == null) {
+            pendingShare = job
+            toast("اول تلویزیون رو انتخاب کن، بعد خودش پخش می‌شه")
+        } else {
+            job()
+        }
     }
 
     // ---------------------------------------------------------------- devices
@@ -215,8 +293,16 @@ class SenderActivity : Activity() {
                             if (host != null) {
                                 val tv = Tv(si.serviceName, host)
                                 tvs[host] = tv
-                                if (selected == null || selected?.host == host) select(tv) else renderDevices()
                                 searchText.text = "تلویزیون پیدا شد ✓"
+                                when {
+                                    selected?.host == host -> select(tv)
+                                    Prefs.isTrustedTv(this@SenderActivity, host) && selected == null -> select(tv)
+                                    Prefs.isTrustedTv(this@SenderActivity, host) -> renderDevices()
+                                    else -> {
+                                        renderDevices()
+                                        if (asked.add(host)) askConnect(tv)
+                                    }
+                                }
                             }
                         }
                         resolveNext()
@@ -228,10 +314,26 @@ class SenderActivity : Activity() {
         }
     }
 
+    /** Shows the TV's name and asks before using it, so the phone never picks a TV on its own. */
+    private fun askConnect(tv: Tv) {
+        if (isFinishing) return
+        AlertDialog.Builder(this)
+            .setTitle("تلویزیون پیدا شد")
+            .setMessage("«${tv.name}»\nIP: ${tv.host}\n\nبه این دستگاه وصل بشم؟")
+            .setPositiveButton("آره، وصل شو") { _, _ -> select(tv) }
+            .setNegativeButton("نه", null)
+            .show()
+    }
+
     private fun select(tv: Tv) {
         selected = tv
+        Prefs.trustTv(this, tv.host)
         Prefs.setLast(this, tv.host, tv.name)
         renderDevices()
+        pendingShare?.let {
+            pendingShare = null
+            it()
+        }
     }
 
     private fun renderDevices() {
@@ -241,10 +343,16 @@ class SenderActivity : Activity() {
             val mark = if (tv.host == selected?.host) "✔  " else ""
             b.text = "$mark${tv.name}  (${tv.host})"
             b.setAllCaps(false)
-            b.setOnClickListener { select(tv) }
+            b.setOnClickListener {
+                if (Prefs.isTrustedTv(this, tv.host)) select(tv) else askConnect(tv)
+            }
             devicesList.addView(b)
         }
         selectedText.text = selected?.let { "انتخاب شده: ${it.name}" } ?: "هنوز تلویزیونی انتخاب نشده"
+    }
+
+    private fun renderQuality() {
+        btnQuality.text = "کیفیت میرور: ${QUALITY_NAMES[Prefs.quality(this).coerceIn(0, QUALITY_NAMES.size - 1)]}"
     }
 
     private fun requireTv(): Tv? {
@@ -253,13 +361,14 @@ class SenderActivity : Activity() {
         return tv
     }
 
-    // ---------------------------------------------------------------- video file
+    // ---------------------------------------------------------------- videos and links
 
     private fun pickVideo() {
         if (requireTv() == null) return
         val i = Intent(Intent.ACTION_OPEN_DOCUMENT)
             .addCategory(Intent.CATEGORY_OPENABLE)
             .setType("video/*")
+            .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
         startActivityForResult(i, REQ_VIDEO)
     }
 
@@ -273,21 +382,80 @@ class SenderActivity : Activity() {
                     .setType("*/*")
                 startActivityForResult(i, REQ_SUB)
             }
-            .setNegativeButton("بدون زیرنویس") { _, _ -> pendingVideo?.let { startCast(it, null) } }
-            .setOnCancelListener { pendingVideo?.let { startCast(it, null) } }
+            .setNegativeButton("بدون زیرنویس") { _, _ -> castFiles(pendingVideos, null) }
+            .setOnCancelListener { castFiles(pendingVideos, null) }
             .show()
     }
 
-    private fun startCast(video: Uri, sub: Uri?) {
+    private fun askLink() {
+        if (requireTv() == null) return
+        val input = EditText(this)
+        input.hint = "https://…"
+        AlertDialog.Builder(this)
+            .setTitle("فرستادن لینک")
+            .setMessage("لینک یوتیوب (با اپ یوتیوب باکس باز می‌شه) یا لینک مستقیم فیلم (mp4، mkv، m3u8)")
+            .setView(input)
+            .setPositiveButton("پخش") { _, _ ->
+                val url = URL_REGEX.find(input.text.toString())?.value
+                if (url == null) toast("لینک معتبر نیست") else castLink(url)
+            }
+            .setNegativeButton("لغو", null)
+            .show()
+    }
+
+    /** Episodes picked together play in name order (S01E01, S01E02, …). */
+    private fun sortByName(uris: List<Uri>): List<Uri> =
+        uris.map { it to Util.displayName(this, it).lowercase() }
+            .sortedWith { a, b -> naturalCompare(a.second, b.second) }
+            .map { it.first }
+
+    private fun naturalCompare(a: String, b: String): Int {
+        val ra = Regex("\\d+|\\D+").findAll(a).map { it.value }.toList()
+        val rb = Regex("\\d+|\\D+").findAll(b).map { it.value }.toList()
+        for (i in 0 until minOf(ra.size, rb.size)) {
+            val x = ra[i]
+            val y = rb[i]
+            val c = if (x[0].isDigit() && y[0].isDigit()) {
+                (x.toBigIntegerOrNull() ?: java.math.BigInteger.ZERO).compareTo(y.toBigIntegerOrNull() ?: java.math.BigInteger.ZERO)
+            } else {
+                x.compareTo(y)
+            }
+            if (c != 0) return c
+        }
+        return ra.size - rb.size
+    }
+
+    private fun castFiles(videos: List<Uri>, sub: Uri?) {
+        val tv = requireTv() ?: return
+        if (videos.isEmpty()) return
+        val i = Intent(this, CastService::class.java)
+            .putExtra(CastService.EXTRA_HOST, tv.host)
+            .putStringArrayListExtra(CastService.EXTRA_VIDEOS, ArrayList(videos.map { it.toString() }))
+        if (sub != null) i.putExtra(CastService.EXTRA_SUB, sub.toString())
+        // Hand our read access to the files over to the service, so streaming keeps
+        // working after this screen is closed.
+        val all = videos + listOfNotNull(sub)
+        val clip = ClipData.newRawUri("video", all[0])
+        for (k in 1 until all.size) clip.addItem(ClipData.Item(all[k]))
+        i.clipData = clip
+        i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        startCastService(i)
+    }
+
+    private fun castLink(url: String) {
         val tv = requireTv() ?: return
         val i = Intent(this, CastService::class.java)
             .putExtra(CastService.EXTRA_HOST, tv.host)
-            .putExtra(CastService.EXTRA_VIDEO, video.toString())
-            .putExtra(CastService.EXTRA_TITLE, Util.displayName(this, video))
-        if (sub != null) i.putExtra(CastService.EXTRA_SUB, sub.toString())
+            .putExtra(CastService.EXTRA_LINK, url)
+        startCastService(i)
+        if (CastService.isYouTube(url)) toast("لینک یوتیوب روی تلویزیون باز می‌شه")
+    }
+
+    private fun startCastService(i: Intent) {
         if (Build.VERSION.SDK_INT >= 26) startForegroundService(i) else startService(i)
         seek.progress = 0
         timeText.text = "در حال آماده‌سازی…"
+        trackInfo.text = ""
     }
 
     private fun keepAccess(uri: Uri) {
@@ -335,21 +503,32 @@ class SenderActivity : Activity() {
         super.onActivityResult(requestCode, resultCode, data)
         when (requestCode) {
             REQ_VIDEO -> {
-                val uri = data?.data
-                if (resultCode == RESULT_OK && uri != null) {
-                    keepAccess(uri)
-                    pendingVideo = uri
+                if (resultCode != RESULT_OK || data == null) return
+                val uris = ArrayList<Uri>()
+                val clip = data.clipData
+                if (clip != null) {
+                    for (k in 0 until clip.itemCount) clip.getItemAt(k).uri?.let { uris.add(it) }
+                } else {
+                    data.data?.let { uris.add(it) }
+                }
+                if (uris.isEmpty()) return
+                uris.forEach { keepAccess(it) }
+                pendingVideos = sortByName(uris)
+                if (pendingVideos.size == 1) {
                     askSubtitle()
+                } else {
+                    toast("${pendingVideos.size} فیلم پشت سر هم پخش می‌شن")
+                    castFiles(pendingVideos, null)
                 }
             }
             REQ_SUB -> {
-                val video = pendingVideo ?: return
+                if (pendingVideos.isEmpty()) return
                 val sub = data?.data
                 if (resultCode == RESULT_OK && sub != null) {
                     keepAccess(sub)
-                    startCast(video, sub)
+                    castFiles(pendingVideos, sub)
                 } else {
-                    startCast(video, null)
+                    castFiles(pendingVideos, null)
                 }
             }
             REQ_PROJECTION -> {
@@ -360,6 +539,7 @@ class SenderActivity : Activity() {
                         .putExtra(MirrorService.EXTRA_DATA, data)
                         .putExtra(MirrorService.EXTRA_HOST, tv.host)
                         .putExtra(MirrorService.EXTRA_MUTE, Prefs.mutePhone(this))
+                        .putExtra(MirrorService.EXTRA_QUALITY, Prefs.quality(this))
                     if (Build.VERSION.SDK_INT >= 26) startForegroundService(i) else startService(i)
                 } else {
                     toast("میرور لغو شد")
@@ -371,7 +551,7 @@ class SenderActivity : Activity() {
     // ---------------------------------------------------------------- state
 
     private fun refreshState() {
-        btnStopMirror.visibility = if (MirrorService.running) View.VISIBLE else View.GONE
+        mirrorPanel.visibility = if (MirrorService.running) View.VISIBLE else View.GONE
         remotePanel.visibility = if (CastService.running) View.VISIBLE else View.GONE
         nowPlaying.text = CastService.title
     }
@@ -379,7 +559,7 @@ class SenderActivity : Activity() {
     private fun onStatus(j: JSONObject) {
         val err = j.optString("error", "")
         if (err.isNotEmpty()) {
-            toast("تلویزیون نتونست پخش کنه ($err). شاید فرمت صدا/تصویر روی باکس پشتیبانی نمی‌شه.")
+            toast("تلویزیون نتونست پخش کنه ($err). شاید فرمت فیلم یا لینک روی باکس پشتیبانی نمی‌شه.")
         }
         val pos = j.optLong("pos")
         val dur = j.optLong("dur")
@@ -388,7 +568,20 @@ class SenderActivity : Activity() {
             seek.progress = (pos / 1000).toInt()
             timeText.text = Util.formatTime(pos) + " / " + Util.formatTime(dur)
         }
-        btnPlayPause.text = if (j.optBoolean("playing")) "⏸  توقف موقت" else "▶  پخش"
+        btnPlayPause.text = if (j.optBoolean("playing")) "⏸  توقف" else "▶  پخش"
+
+        val count = j.optInt("count", 1)
+        val index = j.optInt("index", 0)
+        val title = j.optString("title", "")
+        playlistRow.visibility = if (count > 1) View.VISIBLE else View.GONE
+        if (title.isNotEmpty()) {
+            nowPlaying.text = if (count > 1) "(${index + 1} از $count)  $title" else title
+        }
+        val parts = ArrayList<String>()
+        j.optString("audio", "").takeIf { it.isNotEmpty() }?.let { parts.add("🎧 صدا: $it") }
+        j.optString("subs", "").takeIf { it.isNotEmpty() }?.let { parts.add("💬 زیرنویس: $it") }
+        j.optString("vol", "").takeIf { it.isNotEmpty() }?.let { parts.add("🔊 صدای تلویزیون: $it") }
+        trackInfo.text = parts.joinToString("\n")
     }
 
     private fun toast(msg: String) = Toast.makeText(this, msg, Toast.LENGTH_LONG).show()

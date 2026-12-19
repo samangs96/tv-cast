@@ -32,10 +32,13 @@ object Proto {
     const val VCONFIG = 2    // int width, int height
     const val VFRAME = 3     // long ptsUs, byte flags, H.264 data
     const val AUDIO = 4      // raw PCM, 48 kHz stereo 16-bit
-    const val PLAY = 5       // JSON {url, title, sub?, subMime?}
+    const val PLAY = 5       // JSON {items:[{url, title, sub?, subMime?}], start}
     const val CMD = 6        // UTF-8 text command
     const val STATUS = 7     // JSON {pos, dur, playing, state}
     const val BYE = 8
+    const val OPEN = 9       // JSON {url}: open a link in an app on the TV box (e.g. YouTube)
+    const val ACCEPT = 10    // TV -> phone: the TV owner allowed this phone
+    const val WAIT = 11      // TV -> phone: waiting for the TV owner to allow it
 
     const val FLAG_KEY = 1
     const val FLAG_CONFIG = 2
@@ -57,6 +60,31 @@ class Link(private val socket: Socket) : Closeable {
         private set
 
     val localAddress get() = socket.localAddress
+
+    fun setReadTimeout(ms: Int) {
+        socket.soTimeout = ms
+    }
+
+    /**
+     * Phone side of the handshake: introduces this phone and waits until the TV allows it.
+     * [onWaiting] runs when the TV is asking its owner for permission.
+     */
+    fun hello(ctx: Context, kind: String, onWaiting: () -> Unit) {
+        sendText(
+            Proto.HELLO,
+            JSONObject().put("name", Util.deviceName(ctx)).put("kind", kind).put("id", Prefs.deviceId(ctx)).toString()
+        )
+        setReadTimeout(70_000)
+        while (true) {
+            val m = read()
+            when (m.type) {
+                Proto.WAIT -> onWaiting()
+                Proto.ACCEPT -> break
+                else -> throw IOException("تلویزیون اجازهٔ اتصال نداد")
+            }
+        }
+        setReadTimeout(0)
+    }
 
     init {
         socket.tcpNoDelay = true
@@ -135,6 +163,47 @@ object Prefs {
 
     fun mutePhone(ctx: Context): Boolean = p(ctx).getBoolean("mutePhone", true)
     fun setMutePhone(ctx: Context, v: Boolean) = p(ctx).edit().putBoolean("mutePhone", v).apply()
+
+    /** A random id for this phone, so a TV can remember that it allowed it. */
+    fun deviceId(ctx: Context): String {
+        p(ctx).getString("deviceId", null)?.let { return it }
+        val id = java.util.UUID.randomUUID().toString()
+        p(ctx).edit().putString("deviceId", id).apply()
+        return id
+    }
+
+    /** On the TV: phones whose owner chose "always allow". */
+    fun isTrustedPhone(ctx: Context, id: String): Boolean =
+        id.isNotEmpty() && p(ctx).getStringSet("trustedPhones", emptySet())!!.contains(id)
+
+    fun trustPhone(ctx: Context, id: String) {
+        val set = HashSet(p(ctx).getStringSet("trustedPhones", emptySet())!!)
+        set.add(id)
+        p(ctx).edit().putStringSet("trustedPhones", set).apply()
+    }
+
+    fun forgetPhones(ctx: Context) = p(ctx).edit().remove("trustedPhones").apply()
+
+    /** On the phone: TVs the user confirmed. */
+    fun isTrustedTv(ctx: Context, host: String): Boolean =
+        p(ctx).getStringSet("trustedTvs", emptySet())!!.contains(host)
+
+    fun trustTv(ctx: Context, host: String) {
+        val set = HashSet(p(ctx).getStringSet("trustedTvs", emptySet())!!)
+        set.add(host)
+        p(ctx).edit().putStringSet("trustedTvs", set).apply()
+    }
+
+    fun quality(ctx: Context): Int = p(ctx).getInt("quality", 1)
+    fun setQuality(ctx: Context, q: Int) = p(ctx).edit().putInt("quality", q).apply()
+
+    fun subScale(ctx: Context): Float = p(ctx).getFloat("subScale", 1.3f)
+    fun setSubScale(ctx: Context, v: Float) = p(ctx).edit().putFloat("subScale", v).apply()
+
+    /** Where a video was left off, keyed by its file name. */
+    fun resume(ctx: Context, title: String): Long = p(ctx).getLong("resume:$title", 0L)
+    fun setResume(ctx: Context, title: String, pos: Long) = p(ctx).edit().putLong("resume:$title", pos).apply()
+    fun clearResume(ctx: Context, title: String) = p(ctx).edit().remove("resume:$title").apply()
 
     fun lastHost(ctx: Context): String? = p(ctx).getString("host", null)
     fun lastName(ctx: Context): String = p(ctx).getString("hostName", null) ?: "TV"

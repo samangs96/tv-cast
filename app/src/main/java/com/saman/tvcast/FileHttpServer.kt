@@ -26,7 +26,7 @@ import kotlin.concurrent.thread
 class FileHttpServer(
     private val cr: ContentResolver,
     private val token: String,
-    private val video: Uri,
+    private val videos: List<Uri>,
     private val subtitle: ByteArray?,
 ) : Closeable {
 
@@ -34,8 +34,8 @@ class FileHttpServer(
     val port: Int get() = server.localPort
     @Volatile
     private var closed = false
-    private val mime: String = (try {
-        cr.getType(video)
+    private fun mimeOf(uri: Uri): String = (try {
+        cr.getType(uri)
     } catch (_: Exception) {
         null
     }) ?: "video/mp4"
@@ -92,9 +92,10 @@ class FileHttpServer(
             }
         }
         val out = BufferedOutputStream(s.getOutputStream(), 1 shl 16)
-        when (path) {
-            "/$token/video" -> serveVideo(method, range, out)
-            "/$token/sub" -> {
+        val videoIndex = if (path.startsWith("/$token/v/")) path.substringAfterLast('/').toIntOrNull() else null
+        when {
+            videoIndex != null && videoIndex in videos.indices -> serveVideo(videos[videoIndex], method, range, out)
+            path == "/$token/sub" -> {
                 val sub = subtitle
                 if (sub == null) {
                     notFound(out)
@@ -111,7 +112,8 @@ class FileHttpServer(
         out.flush()
     }
 
-    private fun serveVideo(method: String, range: String?, out: OutputStream) {
+    private fun serveVideo(video: Uri, method: String, range: String?, out: OutputStream) {
+        val mime = mimeOf(video)
         val pfd = cr.openFileDescriptor(video, "r") ?: return notFound(out)
         pfd.use {
             val size = it.statSize

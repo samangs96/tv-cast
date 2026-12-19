@@ -66,36 +66,12 @@
             android:textColor="@color/accent"
             android:textSize="16sp" />
 
-        <Button
-            android:id="@+id/btnSendFile"
-            style="@style/BigButton"
-            android:text="🎬  فرستادن فیلم (کیفیت کامل)" />
-
-        <Button
-            android:id="@+id/btnMirror"
-            style="@style/BigButton"
-            android:text="📱  میرور کردن صفحه" />
-
-        <CheckBox
-            android:id="@+id/chkMute"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="4dp"
-            android:checked="true"
-            android:text="موقع میرور، صدای گوشی قطع بشه (صدا فقط از تلویزیون)"
-            android:textColor="@color/text" />
-
-        <Button
-            android:id="@+id/btnStopMirror"
-            style="@style/BigButton"
-            android:text="⏹  قطع میرور"
-            android:visibility="gone" />
-
+        <!-- ============ remote control for a playing video ============ -->
         <LinearLayout
             android:id="@+id/remotePanel"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="16dp"
+            android:layout_marginBottom="12dp"
             android:background="@color/panel"
             android:orientation="vertical"
             android:padding="16dp"
@@ -152,6 +128,98 @@
                     android:text="30s ⏩" />
             </LinearLayout>
 
+            <LinearLayout
+                android:id="@+id/playlistRow"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layoutDirection="ltr"
+                android:orientation="horizontal"
+                android:visibility="gone">
+
+                <Button
+                    android:id="@+id/btnPrev"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="⏮ قسمت قبل" />
+
+                <Button
+                    android:id="@+id/btnNext"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="قسمت بعد ⏭" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal">
+
+                <Button
+                    android:id="@+id/btnAudio"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="🎧 تغییر زبان صدا" />
+
+                <Button
+                    android:id="@+id/btnSubs"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="💬 زیرنویس" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal">
+
+                <Button
+                    android:id="@+id/btnSubSmaller"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="زیرنویس کوچک‌تر" />
+
+                <Button
+                    android:id="@+id/btnSubBigger"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="زیرنویس بزرگ‌تر" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layoutDirection="ltr"
+                android:orientation="horizontal">
+
+                <Button
+                    android:id="@+id/btnVolDown"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="🔉 صدای TV −" />
+
+                <Button
+                    android:id="@+id/btnVolUp"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="🔊 صدای TV +" />
+            </LinearLayout>
+
+            <TextView
+                android:id="@+id/trackInfo"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:textColor="@color/muted"
+                android:textSize="14sp" />
+
             <Button
                 android:id="@+id/btnStopCast"
                 android:layout_width="match_parent"
@@ -160,11 +228,87 @@
                 android:text="⏹  قطع پخش" />
         </LinearLayout>
 
+        <!-- ============ mirroring controls ============ -->
+        <LinearLayout
+            android:id="@+id/mirrorPanel"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="12dp"
+            android:background="@color/panel"
+            android:orientation="vertical"
+            android:padding="16dp"
+            android:visibility="gone">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="📱 در حال میرور"
+                android:textColor="@color/text"
+                android:textSize="16sp" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layoutDirection="ltr"
+                android:orientation="horizontal">
+
+                <Button
+                    android:id="@+id/btnMVolDown"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="🔉 صدای TV −" />
+
+                <Button
+                    android:id="@+id/btnMVolUp"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="🔊 صدای TV +" />
+            </LinearLayout>
+
+            <Button
+                android:id="@+id/btnStopMirror"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="⏹  قطع میرور" />
+        </LinearLayout>
+
+        <Button
+            android:id="@+id/btnSendFile"
+            style="@style/BigButton"
+            android:text="🎬  فرستادن فیلم (یکی یا چند قسمت)" />
+
+        <Button
+            android:id="@+id/btnSendLink"
+            style="@style/BigButton"
+            android:text="🔗  فرستادن لینک (یوتیوب یا لینک فیلم)" />
+
+        <Button
+            android:id="@+id/btnMirror"
+            style="@style/BigButton"
+            android:text="📱  میرور کردن صفحه" />
+
+        <CheckBox
+            android:id="@+id/chkMute"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:checked="true"
+            android:text="موقع میرور، صدای گوشی قطع بشه (صدا فقط از تلویزیون)"
+            android:textColor="@color/text" />
+
+        <Button
+            android:id="@+id/btnQuality"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:textAllCaps="false" />
+
         <TextView
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="20dp"
-            android:text="نکته: گوشی/تبلت و باکس باید به یک وای‌فای وصل باشن و VPN خاموش باشه.\n«فرستادن فیلم» برای فیلم‌های دانلودشده بهترینه؛ تصویر و صدا با کیفیت اصلی روی خود باکس پخش می‌شه و می‌تونی گوشی رو قفل کنی."
+            android:text="نکته‌ها:\n• گوشی/تبلت و باکس باید به یک وای‌فای وصل باشن و VPN خاموش باشه.\n• «فرستادن فیلم» برای فیلم‌های دانلودشده بهترینه؛ با کیفیت اصلی روی خود باکس پخش می‌شه. برای سریال چند قسمت رو با هم انتخاب کن.\n• فیلم از همون‌جایی که قطع کردی ادامه پیدا می‌کنه.\n• از گالری یا یوتیوب هم می‌تونی «اشتراک‌گذاری ← TV Cast» رو بزنی.\n• اگه میرور گیر داره، کیفیت میرور رو روی «روان» بذار."
             android:textColor="@color/muted"
             android:textSize="13sp" />
 

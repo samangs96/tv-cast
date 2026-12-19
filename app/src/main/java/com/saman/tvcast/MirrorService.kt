@@ -43,12 +43,36 @@ class MirrorService : Service() {
         const val EXTRA_DATA = "data"
         const val EXTRA_HOST = "host"
         const val EXTRA_MUTE = "mute"
-        const val BITRATE = 8_000_000
+        const val EXTRA_QUALITY = "quality"
+
+        /** Mirror quality presets: long side, short side, bitrate. */
+        val QUALITIES = arrayOf(
+            Triple(1280, 720, 4_000_000),   // 0: smooth (weak Wi-Fi)
+            Triple(1920, 1080, 8_000_000),  // 1: normal
+            Triple(1920, 1080, 16_000_000), // 2: high
+        )
 
         @Volatile
         var running = false
             private set
+        @Volatile
+        private var instance: MirrorService? = null
+
+        /** Sends a control command (e.g. TV volume) to the TV while mirroring. */
+        fun command(c: String) {
+            val l = instance?.link ?: return
+            Thread {
+                try {
+                    l.sendText(Proto.CMD, c)
+                } catch (_: Exception) {
+                }
+            }.start()
+        }
     }
+
+    private var maxLong = 1920
+    private var maxShort = 1080
+    private var bitrate = 8_000_000
 
     private val main = Handler(Looper.getMainLooper())
     private var projection: MediaProjection? = null
@@ -90,9 +114,14 @@ class MirrorService : Service() {
 
         val audioOk = Build.VERSION.SDK_INT >= 29 &&
             checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        val q = QUALITIES[(intent?.getIntExtra(EXTRA_QUALITY, 1) ?: 1).coerceIn(0, QUALITIES.size - 1)]
+        maxLong = q.first
+        maxShort = q.second
+        bitrate = q.third
         startInForeground(audioOk)
         if (audioOk && intent?.getBooleanExtra(EXTRA_MUTE, true) == true) mutePhone()
         running = true
+        instance = this
         Bus.changed()
 
         val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
@@ -151,10 +180,7 @@ class MirrorService : Service() {
             s.sendBufferSize = 1 shl 20
             val l = Link(s)
             link = l
-            l.sendText(
-                Proto.HELLO,
-                JSONObject().put("name", Util.deviceName(this)).put("kind", "mirror").toString()
-            )
+            l.hello(this, "mirror") { toast("روی تلویزیون، با کنترل «اجازه بده» رو بزن") }
 
             val (w, h) = captureSize()
             val enc = createEncoder(w, h)
@@ -241,7 +267,7 @@ class MirrorService : Service() {
         l.sendConfig(w, h)
     }
 
-    /** Screen size scaled to fit 1920x1080 (either orientation), rounded to multiples of 16. */
+    /** Screen size scaled to fit the quality preset (either orientation), rounded to multiples of 16. */
     private fun captureSize(): Pair<Int, Int> {
         val dm = getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
         val m = DisplayMetrics()
@@ -252,7 +278,7 @@ class MirrorService : Service() {
         val sh = m.heightPixels
         val long = maxOf(sw, sh)
         val short = minOf(sw, sh)
-        val scale = minOf(1f, 1920f / long, 1080f / short)
+        val scale = minOf(1f, maxLong.toFloat() / long, maxShort.toFloat() / short)
         fun r16(v: Float) = maxOf(16, (v.toInt() / 16) * 16)
         return Pair(r16(sw * scale), r16(sh * scale))
     }
@@ -260,7 +286,7 @@ class MirrorService : Service() {
     private fun createEncoder(w: Int, h: Int): MediaCodec {
         val f = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, w, h)
         f.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
-        f.setInteger(MediaFormat.KEY_BIT_RATE, BITRATE)
+        f.setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
         f.setInteger(MediaFormat.KEY_FRAME_RATE, 30)
         f.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
         // Keep sending frames when the screen is still, so the TV never freezes on a half frame.
@@ -355,6 +381,7 @@ class MirrorService : Service() {
     override fun onDestroy() {
         stopping = true
         running = false
+        instance = null
         displayListener?.let {
             (getSystemService(Context.DISPLAY_SERVICE) as DisplayManager).unregisterDisplayListener(it)
         }

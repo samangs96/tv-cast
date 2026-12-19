@@ -43,9 +43,23 @@
 
         <activity
             android:name=".SenderActivity"
-            android:exported="false"
+            android:exported="true"
+            android:label="پخش روی تلویزیون"
             android:launchMode="singleTask"
-            android:windowSoftInputMode="adjustResize" />
+            android:windowSoftInputMode="adjustResize">
+            <!-- "Share -> TV Cast" from Gallery, file managers, YouTube, browsers -->
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="video/*" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="video/*" />
+            </intent-filter>
+        </activity>
 
         <service
             android:name=".MirrorService"

@@ -65,18 +65,30 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="24dp"
             android:gravity="center"
-            android:text="روی گوشی یا تبلت همین اپ رو باز کن و «فرستنده» رو بزن.\nاین صفحه باید باز بمونه."
+            android:text="روی گوشی یا تبلت همین اپ رو باز کن و «فرستنده» رو بزن.\nاین صفحه باید باز بمونه. دستگاه جدید اول باید از اینجا اجازه بگیره."
             android:textColor="@color/muted"
             android:textSize="18sp" />
 
-        <Button
-            android:id="@+id/btnChangeMode"
+        <LinearLayout
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginTop="32dp"
-            android:text="تغییر حالت">
+            android:orientation="horizontal">
 
-            <requestFocus />
-        </Button>
+            <Button
+                android:id="@+id/btnChangeMode"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="تغییر حالت">
+
+                <requestFocus />
+            </Button>
+
+            <Button
+                android:id="@+id/btnForget"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="پاک کردن دستگاه‌های مجاز" />
+        </LinearLayout>
     </LinearLayout>
 </FrameLayout>

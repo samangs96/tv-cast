@@ -11,8 +11,8 @@ android {
         applicationId = "com.saman.tvcast"
         minSdk = 21
         targetSdk = 34
-        versionCode = 2
-        versionName = "1.1"
+        versionCode = 3
+        versionName = "1.2"
     }
 
     // One fixed debug-style key (like Android's own debug.keystore, not a secret), so that
@@ -52,4 +52,5 @@ android {
 dependencies {
     implementation("androidx.media3:media3-exoplayer:1.5.1")
     implementation("androidx.media3:media3-ui:1.5.1")
+    implementation("androidx.media3:media3-exoplayer-hls:1.5.1")
 }

@@ -9,6 +9,7 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.widget.Toast
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
 import java.net.Inet4Address
@@ -18,17 +19,18 @@ import java.util.UUID
 import java.util.concurrent.Executors
 
 /**
- * Phone side of "send a video file": serves the file over HTTP and tells the TV to play it.
- * The TV plays it with its own player at full quality; this service relays remote-control commands.
+ * Phone side of "send a video": serves one or more files over HTTP (a playlist, e.g. a
+ * series) or passes a web link, and tells the TV to play it. The TV plays with its own
+ * player at full quality; this service relays remote-control commands and status.
  */
 class CastService : Service() {
 
     companion object {
         const val ACTION_STOP = "com.saman.tvcast.STOP_CAST"
         const val EXTRA_HOST = "host"
-        const val EXTRA_VIDEO = "video"
+        const val EXTRA_VIDEOS = "videos"
         const val EXTRA_SUB = "sub"
-        const val EXTRA_TITLE = "title"
+        const val EXTRA_LINK = "link"
 
         @Volatile
         var running = false
@@ -41,6 +43,11 @@ class CastService : Service() {
 
         fun command(c: String) {
             instance?.sendCmd(c)
+        }
+
+        fun isYouTube(url: String): Boolean {
+            val u = url.lowercase()
+            return u.contains("youtube.com/") || u.contains("youtu.be/")
         }
     }
 
@@ -64,14 +71,20 @@ class CastService : Service() {
             return START_NOT_STICKY
         }
         val host = intent?.getStringExtra(EXTRA_HOST)
-        val video = intent?.getStringExtra(EXTRA_VIDEO)?.let { Uri.parse(it) }
+        val videos = intent?.getStringArrayListExtra(EXTRA_VIDEOS)?.map { Uri.parse(it) } ?: emptyList()
         val sub = intent?.getStringExtra(EXTRA_SUB)?.let { Uri.parse(it) }
-        val t = intent?.getStringExtra(EXTRA_TITLE) ?: "video"
-        if (host == null || video == null) {
+        val webLink = intent?.getStringExtra(EXTRA_LINK)
+        if (host == null || (videos.isEmpty() && webLink == null)) {
             stopSelf()
             return START_NOT_STICKY
         }
 
+        val titles = videos.map { Util.displayName(this, it) }
+        val t = when {
+            webLink != null -> webLink
+            titles.size == 1 -> titles[0]
+            else -> "${titles.size} فیلم: ${titles[0]} …"
+        }
         val n = Util.notification(
             this, "در حال پخش روی تلویزیون", t,
             Intent(this, CastService::class.java).setAction(ACTION_STOP)
@@ -89,11 +102,11 @@ class CastService : Service() {
         title = t
         instance = this
         Bus.changed()
-        Thread({ run(gen, host, video, sub, t) }, "cast").start()
+        Thread({ run(gen, host, videos, titles, sub, webLink) }, "cast").start()
         return START_NOT_STICKY
     }
 
-    private fun run(gen: Int, host: String, video: Uri, sub: Uri?, t: String) {
+    private fun run(gen: Int, host: String, videos: List<Uri>, titles: List<String>, sub: Uri?, webLink: String?) {
         var l: Link? = null
         try {
             val subData = sub?.let {
@@ -109,22 +122,32 @@ class CastService : Service() {
             s.keepAlive = true
             l = Link(s)
             link = l
-            l.sendText(
-                Proto.HELLO,
-                JSONObject().put("name", Util.deviceName(this)).put("kind", "file").toString()
-            )
+            l.hello(this, "file") { toast("روی تلویزیون، با کنترل «اجازه بده» رو بزن") }
 
-            val ip = (l.localAddress as? Inet4Address)?.hostAddress
-                ?: throw IOException("IPv4 address not found")
-            val token = UUID.randomUUID().toString().replace("-", "").take(16)
-            val srv = FileHttpServer(contentResolver, token, video, subData?.first)
-            srv.start()
-            http = srv
+            if (webLink != null) {
+                if (isYouTube(webLink)) {
+                    l.sendText(Proto.OPEN, JSONObject().put("url", webLink).toString())
+                } else {
+                    val item = JSONObject().put("url", webLink).put("title", webLink)
+                    l.sendText(Proto.PLAY, JSONObject().put("items", JSONArray().put(item)).put("start", 0).toString())
+                }
+            } else {
+                val ip = (l.localAddress as? Inet4Address)?.hostAddress
+                    ?: throw IOException("IPv4 address not found")
+                val token = UUID.randomUUID().toString().replace("-", "").take(16)
+                val srv = FileHttpServer(contentResolver, token, videos, subData?.first)
+                srv.start()
+                http = srv
 
-            val base = "http://$ip:${srv.port}/$token"
-            val j = JSONObject().put("url", "$base/video").put("title", t)
-            if (subData != null) j.put("sub", "$base/sub").put("subMime", subData.second)
-            l.sendText(Proto.PLAY, j.toString())
+                val base = "http://$ip:${srv.port}/$token"
+                val items = JSONArray()
+                for (i in videos.indices) {
+                    val item = JSONObject().put("url", "$base/v/$i").put("title", titles[i])
+                    if (i == 0 && subData != null) item.put("sub", "$base/sub").put("subMime", subData.second)
+                    items.put(item)
+                }
+                l.sendText(Proto.PLAY, JSONObject().put("items", items).put("start", 0).toString())
+            }
 
             while (true) {
                 val m = l.read()
