@@ -16,6 +16,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.Parcelable
+import android.view.KeyEvent
 import android.view.View
 import android.widget.Button
 import android.widget.CheckBox
@@ -138,7 +139,6 @@ class SenderActivity : Activity() {
         }
         findViewById<Button>(R.id.btnAudioEarlier).setOnClickListener { MirrorService.command("avsync:-") }
         findViewById<Button>(R.id.btnAudioLater).setOnClickListener { MirrorService.command("avsync:+") }
-        findViewById<Button>(R.id.btnVolumeKeys).setOnClickListener { explainVolumeKeys() }
         findViewById<Button>(R.id.btnMVolDown).setOnClickListener { MirrorService.command("vol:-") }
         findViewById<Button>(R.id.btnMVolUp).setOnClickListener { MirrorService.command("vol:+") }
 
@@ -179,6 +179,21 @@ class SenderActivity : Activity() {
         }
 
         handleShare(intent)
+    }
+
+    /**
+     * While something is on the TV and this screen is open, the phone's volume buttons
+     * change the TV's volume instead of the phone's.
+     */
+    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+        val up = keyCode == KeyEvent.KEYCODE_VOLUME_UP
+        val down = keyCode == KeyEvent.KEYCODE_VOLUME_DOWN
+        if ((up || down) && (MirrorService.running || CastService.running)) {
+            val cmd = if (up) "vol:+" else "vol:-"
+            if (MirrorService.running) MirrorService.command(cmd) else CastService.command(cmd)
+            return true
+        }
+        return super.onKeyDown(keyCode, event)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -603,38 +618,7 @@ class SenderActivity : Activity() {
 
     // ---------------------------------------------------------------- state
 
-    private fun renderVolumeKeys() {
-        findViewById<Button>(R.id.btnVolumeKeys).text =
-            if (VolumeKeyService.isEnabled(this)) "🎚 دکمه‌های صدای گوشی ← صدای تلویزیون: روشن ✓"
-            else "🎚 کنترل صدای تلویزیون با دکمه‌های صدای گوشی (روشن کن)"
-    }
-
-    private fun explainVolumeKeys() {
-        val on = VolumeKeyService.isEnabled(this)
-        AlertDialog.Builder(this)
-            .setTitle("صدای تلویزیون با دکمه‌های گوشی")
-            .setMessage(
-                (if (on) "الان روشنه ✓\n\n" else "") +
-                    "وقتی چیزی روی تلویزیون پخش یا میرور می‌شه، دکمه‌های صدای گوشی صدای تلویزیون رو کم و زیاد می‌کنن. بقیهٔ وقت‌ها مثل همیشه کار می‌کنن.\n\n" +
-                    "برای روشن کردن (فقط یک بار):\n" +
-                    "۱. «باز کردن تنظیمات» رو بزن\n" +
-                    "۲. Installed apps (برنامه‌های نصب‌شده)\n" +
-                    "۳. TV Cast ← روشن\n\n" +
-                    "اگه گزینه خاکستری بود: Settings ← Apps ← TV Cast ← منوی ⋮ بالا ← Allow restricted settings، بعد دوباره امتحان کن."
-            )
-            .setPositiveButton("باز کردن تنظیمات") { _, _ ->
-                try {
-                    startActivity(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS))
-                } catch (_: Exception) {
-                    toast("تنظیمات Accessibility باز نشد")
-                }
-            }
-            .setNegativeButton("بستن", null)
-            .show()
-    }
-
     private fun refreshState() {
-        renderVolumeKeys()
         mirrorPanel.visibility = if (MirrorService.running) View.VISIBLE else View.GONE
         remotePanel.visibility = if (CastService.running) View.VISIBLE else View.GONE
         nowPlaying.text = CastService.title
