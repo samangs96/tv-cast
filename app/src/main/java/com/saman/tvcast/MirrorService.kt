@@ -11,6 +11,7 @@ import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
 import android.media.AudioAttributes
 import android.media.AudioFormat
+import android.media.AudioManager
 import android.media.AudioPlaybackCaptureConfiguration
 import android.media.AudioRecord
 import android.media.MediaCodec
@@ -41,6 +42,7 @@ class MirrorService : Service() {
         const val EXTRA_CODE = "code"
         const val EXTRA_DATA = "data"
         const val EXTRA_HOST = "host"
+        const val EXTRA_MUTE = "mute"
         const val BITRATE = 8_000_000
 
         @Volatile
@@ -67,6 +69,7 @@ class MirrorService : Service() {
     private var curW = 0
     private var curH = 0
     private var dpi = 320
+    private var savedVolume = -1
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -88,6 +91,7 @@ class MirrorService : Service() {
         val audioOk = Build.VERSION.SDK_INT >= 29 &&
             checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
         startInForeground(audioOk)
+        if (audioOk && intent?.getBooleanExtra(EXTRA_MUTE, true) == true) mutePhone()
         running = true
         Bus.changed()
 
@@ -312,8 +316,36 @@ class MirrorService : Service() {
                 if (n > 0) l.send(Proto.AUDIO, chunk, 0, n) else if (n < 0) break
             }
         } catch (e: Exception) {
-            if (!stopping) toast("صدا فرستاده نمی‌شه: ${e.message ?: ""}")
+            if (!stopping) {
+                // No audio reaches the TV, so give the phone its sound back.
+                main.post { restorePhoneVolume() }
+                toast("صدا فرستاده نمی‌شه: ${e.message ?: ""}")
+            }
         }
+    }
+
+    /**
+     * Silences the phone's own speaker while mirroring. Playback capture is taken at full
+     * gain before the device volume is applied, so the TV still gets the sound.
+     */
+    private fun mutePhone() {
+        try {
+            val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            savedVolume = am.getStreamVolume(AudioManager.STREAM_MUSIC)
+            am.setStreamVolume(AudioManager.STREAM_MUSIC, 0, 0)
+        } catch (_: Exception) {
+            savedVolume = -1
+        }
+    }
+
+    private fun restorePhoneVolume() {
+        if (savedVolume < 0) return
+        try {
+            val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            am.setStreamVolume(AudioManager.STREAM_MUSIC, savedVolume, 0)
+        } catch (_: Exception) {
+        }
+        savedVolume = -1
     }
 
     private fun toast(msg: String) {
@@ -360,6 +392,7 @@ class MirrorService : Service() {
             }
         }
         inputSurface?.release()
+        restorePhoneVolume()
         try {
             projection?.stop()
         } catch (_: Exception) {

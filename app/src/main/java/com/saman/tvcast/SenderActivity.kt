@@ -16,6 +16,7 @@ import android.os.Handler
 import android.os.Looper
 import android.view.View
 import android.widget.Button
+import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.SeekBar
@@ -94,6 +95,9 @@ class SenderActivity : Activity() {
 
         findViewById<Button>(R.id.btnSendFile).setOnClickListener { pickVideo() }
         findViewById<Button>(R.id.btnMirror).setOnClickListener { startMirrorFlow() }
+        val muteBox = findViewById<CheckBox>(R.id.chkMute)
+        muteBox.isChecked = Prefs.mutePhone(this)
+        muteBox.setOnCheckedChangeListener { _, checked -> Prefs.setMutePhone(this, checked) }
         btnStopMirror.setOnClickListener {
             startService(Intent(this, MirrorService::class.java).setAction(MirrorService.ACTION_STOP))
         }
@@ -355,6 +359,7 @@ class SenderActivity : Activity() {
                         .putExtra(MirrorService.EXTRA_CODE, resultCode)
                         .putExtra(MirrorService.EXTRA_DATA, data)
                         .putExtra(MirrorService.EXTRA_HOST, tv.host)
+                        .putExtra(MirrorService.EXTRA_MUTE, Prefs.mutePhone(this))
                     if (Build.VERSION.SDK_INT >= 26) startForegroundService(i) else startService(i)
                 } else {
                     toast("میرور لغو شد")

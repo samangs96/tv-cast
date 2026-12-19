@@ -76,6 +76,15 @@
             style="@style/BigButton"
             android:text="📱  میرور کردن صفحه" />
 
+        <CheckBox
+            android:id="@+id/chkMute"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:checked="true"
+            android:text="موقع میرور، صدای گوشی قطع بشه (صدا فقط از تلویزیون)"
+            android:textColor="@color/text" />
+
         <Button
             android:id="@+id/btnStopMirror"
             style="@style/BigButton"

@@ -133,6 +133,9 @@ object Prefs {
     fun mode(ctx: Context): String? = p(ctx).getString("mode", null)
     fun setMode(ctx: Context, mode: String?) = p(ctx).edit().putString("mode", mode).apply()
 
+    fun mutePhone(ctx: Context): Boolean = p(ctx).getBoolean("mutePhone", true)
+    fun setMutePhone(ctx: Context, v: Boolean) = p(ctx).edit().putBoolean("mutePhone", v).apply()
+
     fun lastHost(ctx: Context): String? = p(ctx).getString("host", null)
     fun lastName(ctx: Context): String = p(ctx).getString("hostName", null) ?: "TV"
     fun setLast(ctx: Context, host: String, name: String) =
