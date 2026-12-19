@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@color/bg"
+    android:fitsSystemWindows="true"
+    android:gravity="center"
+    android:orientation="vertical"
+    android:padding="24dp">
+
+    <TextView
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginBottom="8dp"
+        android:text="TV Cast"
+        android:textColor="@color/text"
+        android:textSize="32sp"
+        android:textStyle="bold" />
+
+    <TextView
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginBottom="32dp"
+        android:gravity="center"
+        android:text="این دستگاه قراره چی کار کنه؟"
+        android:textColor="@color/muted"
+        android:textSize="18sp" />
+
+    <Button
+        android:id="@+id/btnReceiver"
+        style="@style/BigButton"
+        android:text="📺  گیرنده (اندروید باکس / تلویزیون)">
+
+        <requestFocus />
+    </Button>
+
+    <Button
+        android:id="@+id/btnSender"
+        style="@style/BigButton"
+        android:text="📱  فرستنده (گوشی / تبلت)" />
+</LinearLayout>

@@ -1,0 +1,370 @@
+package com.saman.tvcast
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
+import android.hardware.display.DisplayManager
+import android.hardware.display.VirtualDisplay
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioPlaybackCaptureConfiguration
+import android.media.AudioRecord
+import android.media.MediaCodec
+import android.media.MediaCodecInfo
+import android.media.MediaFormat
+import android.media.projection.MediaProjection
+import android.media.projection.MediaProjectionManager
+import android.os.Build
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.util.DisplayMetrics
+import android.view.Display
+import android.view.Surface
+import android.widget.Toast
+import org.json.JSONObject
+import java.net.InetSocketAddress
+import java.net.Socket
+
+/**
+ * Phone side of screen mirroring: captures the screen (and, on Android 10+, the audio
+ * of other apps), encodes it to H.264 and streams it to the TV over the local network.
+ */
+class MirrorService : Service() {
+
+    companion object {
+        const val ACTION_STOP = "com.saman.tvcast.STOP_MIRROR"
+        const val EXTRA_CODE = "code"
+        const val EXTRA_DATA = "data"
+        const val EXTRA_HOST = "host"
+        const val BITRATE = 8_000_000
+
+        @Volatile
+        var running = false
+            private set
+    }
+
+    private val main = Handler(Looper.getMainLooper())
+    private var projection: MediaProjection? = null
+    @Volatile
+    private var virtualDisplay: VirtualDisplay? = null
+    @Volatile
+    private var encoder: MediaCodec? = null
+    private var inputSurface: Surface? = null
+    @Volatile
+    private var link: Link? = null
+    @Volatile
+    private var audioRecord: AudioRecord? = null
+    @Volatile
+    private var stopping = false
+    @Volatile
+    private var pendingResize = false
+    private var displayListener: DisplayManager.DisplayListener? = null
+    private var curW = 0
+    private var curH = 0
+    private var dpi = 320
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_STOP) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        if (running) return START_NOT_STICKY
+
+        val code = intent?.getIntExtra(EXTRA_CODE, 0) ?: 0
+        val data = intent?.let { resultData(it) }
+        val host = intent?.getStringExtra(EXTRA_HOST)
+        if (data == null || host == null) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+
+        val audioOk = Build.VERSION.SDK_INT >= 29 &&
+            checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        startInForeground(audioOk)
+        running = true
+        Bus.changed()
+
+        val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+        val proj = try {
+            mpm.getMediaProjection(code, data)
+        } catch (_: Exception) {
+            null
+        }
+        if (proj == null) {
+            toast("اجازهٔ ضبط صفحه داده نشد")
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        projection = proj
+        // Android 14+ requires a callback before createVirtualDisplay.
+        proj.registerCallback(object : MediaProjection.Callback() {
+            override fun onStop() {
+                main.post { stopSelf() }
+            }
+        }, main)
+
+        Thread({ run(host, audioOk) }, "mirror").start()
+        return START_NOT_STICKY
+    }
+
+    @Suppress("DEPRECATION")
+    private fun resultData(intent: Intent): Intent? =
+        if (Build.VERSION.SDK_INT >= 33) intent.getParcelableExtra(EXTRA_DATA, Intent::class.java)
+        else intent.getParcelableExtra(EXTRA_DATA)
+
+    private fun startInForeground(audio: Boolean) {
+        val n = Util.notification(
+            this, "در حال میرور به تلویزیون", "برای قطع، «توقف» رو بزن",
+            Intent(this, MirrorService::class.java).setAction(ACTION_STOP)
+        )
+        if (Build.VERSION.SDK_INT >= 29) {
+            val base = ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+            if (audio && Build.VERSION.SDK_INT >= 30) {
+                try {
+                    startForeground(1, n, base or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
+                    return
+                } catch (_: Exception) {
+                    // fall back to projection only
+                }
+            }
+            startForeground(1, n, base)
+        } else {
+            startForeground(1, n)
+        }
+    }
+
+    private fun run(host: String, audioOk: Boolean) {
+        try {
+            val s = Socket()
+            s.connect(InetSocketAddress(host, Proto.PORT), 5000)
+            s.sendBufferSize = 1 shl 20
+            val l = Link(s)
+            link = l
+            l.sendText(
+                Proto.HELLO,
+                JSONObject().put("name", Util.deviceName(this)).put("kind", "mirror").toString()
+            )
+
+            val (w, h) = captureSize()
+            val enc = createEncoder(w, h)
+            val surf = enc.createInputSurface()
+            enc.start()
+            encoder = enc
+            inputSurface = surf
+            curW = w
+            curH = h
+            val proj = projection ?: return
+            virtualDisplay = proj.createVirtualDisplay(
+                "TVCast", w, h, dpi,
+                DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, surf, null, null
+            )
+            l.sendConfig(w, h)
+            main.post { watchRotation() }
+            if (audioOk) Thread({ audioLoop(l) }, "mirror-audio").start()
+            drainLoop(l)
+        } catch (e: Exception) {
+            if (!stopping) toast("ارتباط با تلویزیون برقرار نشد/قطع شد: ${e.message ?: ""}")
+        } finally {
+            main.post { stopSelf() }
+        }
+    }
+
+    private fun drainLoop(l: Link) {
+        val info = MediaCodec.BufferInfo()
+        var buf = ByteArray(512 * 1024)
+        while (!stopping) {
+            if (pendingResize) {
+                pendingResize = false
+                reconfigure(l)
+            }
+            val enc = encoder ?: return
+            val idx = enc.dequeueOutputBuffer(info, 20_000)
+            if (idx < 0) continue
+            if (info.size > 0) {
+                val ob = enc.getOutputBuffer(idx)
+                if (ob == null) {
+                    enc.releaseOutputBuffer(idx, false)
+                    continue
+                }
+                ob.position(info.offset)
+                ob.limit(info.offset + info.size)
+                if (buf.size < info.size) buf = ByteArray(info.size * 2)
+                ob.get(buf, 0, info.size)
+                var f = 0
+                if (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0) f = f or Proto.FLAG_CONFIG
+                if (info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME != 0) f = f or Proto.FLAG_KEY
+                enc.releaseOutputBuffer(idx, false)
+                l.sendFrame(info.presentationTimeUs, f, buf, info.size)
+            } else {
+                enc.releaseOutputBuffer(idx, false)
+            }
+        }
+    }
+
+    /** Phone rotated: rebuild the encoder at the new size so the TV gets a full-screen picture. */
+    private fun reconfigure(l: Link) {
+        val (w, h) = captureSize()
+        if (w == curW && h == curH) return
+        val vd = virtualDisplay ?: return
+        vd.surface = null
+        encoder?.let {
+            try {
+                it.stop()
+            } catch (_: Exception) {
+            }
+            try {
+                it.release()
+            } catch (_: Exception) {
+            }
+        }
+        inputSurface?.release()
+        val enc = createEncoder(w, h)
+        val surf = enc.createInputSurface()
+        enc.start()
+        encoder = enc
+        inputSurface = surf
+        vd.resize(w, h, dpi)
+        vd.surface = surf
+        curW = w
+        curH = h
+        l.sendConfig(w, h)
+    }
+
+    /** Screen size scaled to fit 1920x1080 (either orientation), rounded to multiples of 16. */
+    private fun captureSize(): Pair<Int, Int> {
+        val dm = getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
+        val m = DisplayMetrics()
+        @Suppress("DEPRECATION")
+        dm.getDisplay(Display.DEFAULT_DISPLAY).getRealMetrics(m)
+        dpi = m.densityDpi
+        val sw = m.widthPixels
+        val sh = m.heightPixels
+        val long = maxOf(sw, sh)
+        val short = minOf(sw, sh)
+        val scale = minOf(1f, 1920f / long, 1080f / short)
+        fun r16(v: Float) = maxOf(16, (v.toInt() / 16) * 16)
+        return Pair(r16(sw * scale), r16(sh * scale))
+    }
+
+    private fun createEncoder(w: Int, h: Int): MediaCodec {
+        val f = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, w, h)
+        f.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
+        f.setInteger(MediaFormat.KEY_BIT_RATE, BITRATE)
+        f.setInteger(MediaFormat.KEY_FRAME_RATE, 30)
+        f.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+        // Keep sending frames when the screen is still, so the TV never freezes on a half frame.
+        f.setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 100_000L)
+        if (Build.VERSION.SDK_INT >= 23) f.setInteger(MediaFormat.KEY_PRIORITY, 0)
+        val c = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+        c.configure(f, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+        return c
+    }
+
+    private fun watchRotation() {
+        if (stopping) return
+        val dm = getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
+        val listener = object : DisplayManager.DisplayListener {
+            override fun onDisplayAdded(displayId: Int) {}
+            override fun onDisplayRemoved(displayId: Int) {}
+            override fun onDisplayChanged(displayId: Int) {
+                if (displayId == Display.DEFAULT_DISPLAY) pendingResize = true
+            }
+        }
+        dm.registerDisplayListener(listener, main)
+        displayListener = listener
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun audioLoop(l: Link) {
+        if (Build.VERSION.SDK_INT < 29) return
+        val proj = projection ?: return
+        try {
+            val cfg = AudioPlaybackCaptureConfiguration.Builder(proj)
+                .addMatchingUsage(AudioAttributes.USAGE_MEDIA)
+                .addMatchingUsage(AudioAttributes.USAGE_GAME)
+                .addMatchingUsage(AudioAttributes.USAGE_UNKNOWN)
+                .build()
+            val fmt = AudioFormat.Builder()
+                .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                .setSampleRate(Proto.SAMPLE_RATE)
+                .setChannelMask(AudioFormat.CHANNEL_IN_STEREO)
+                .build()
+            val min = AudioRecord.getMinBufferSize(
+                Proto.SAMPLE_RATE, AudioFormat.CHANNEL_IN_STEREO, AudioFormat.ENCODING_PCM_16BIT
+            )
+            val rec = AudioRecord.Builder()
+                .setAudioFormat(fmt)
+                .setBufferSizeInBytes(maxOf(min * 2, Proto.AUDIO_CHUNK * 8))
+                .setAudioPlaybackCaptureConfig(cfg)
+                .build()
+            audioRecord = rec
+            rec.startRecording()
+            val chunk = ByteArray(Proto.AUDIO_CHUNK)
+            while (!stopping) {
+                val n = rec.read(chunk, 0, chunk.size)
+                if (n > 0) l.send(Proto.AUDIO, chunk, 0, n) else if (n < 0) break
+            }
+        } catch (e: Exception) {
+            if (!stopping) toast("صدا فرستاده نمی‌شه: ${e.message ?: ""}")
+        }
+    }
+
+    private fun toast(msg: String) {
+        main.post { Toast.makeText(applicationContext, msg, Toast.LENGTH_LONG).show() }
+    }
+
+    override fun onDestroy() {
+        stopping = true
+        running = false
+        displayListener?.let {
+            (getSystemService(Context.DISPLAY_SERVICE) as DisplayManager).unregisterDisplayListener(it)
+        }
+        val l = link
+        link = null
+        Thread {
+            try {
+                l?.send(Proto.BYE, ByteArray(0))
+            } catch (_: Exception) {
+            }
+            l?.close()
+        }.start()
+        audioRecord?.let {
+            try {
+                it.stop()
+            } catch (_: Exception) {
+            }
+            try {
+                it.release()
+            } catch (_: Exception) {
+            }
+        }
+        try {
+            virtualDisplay?.release()
+        } catch (_: Exception) {
+        }
+        encoder?.let {
+            try {
+                it.stop()
+            } catch (_: Exception) {
+            }
+            try {
+                it.release()
+            } catch (_: Exception) {
+            }
+        }
+        inputSurface?.release()
+        try {
+            projection?.stop()
+        } catch (_: Exception) {
+        }
+        Bus.changed()
+        super.onDestroy()
+    }
+}
