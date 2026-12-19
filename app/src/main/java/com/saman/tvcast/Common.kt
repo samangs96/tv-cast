@@ -241,6 +241,13 @@ object Util {
         return n ?: (uri.lastPathSegment ?: "video")
     }
 
+    @Suppress("DEPRECATION")
+    fun version(ctx: Context): String = try {
+        "TV Cast v" + ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName
+    } catch (_: Exception) {
+        "TV Cast"
+    }
+
     fun formatTime(ms: Long): String {
         val s = (ms / 1000).coerceAtLeast(0)
         val h = s / 3600

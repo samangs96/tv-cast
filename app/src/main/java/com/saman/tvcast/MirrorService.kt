@@ -119,7 +119,12 @@ class MirrorService : Service() {
         maxShort = q.second
         bitrate = q.third
         startInForeground(audioOk)
-        if (audioOk && intent?.getBooleanExtra(EXTRA_MUTE, true) == true) mutePhone()
+        if (audioOk && intent?.getBooleanExtra(EXTRA_MUTE, true) == true) {
+            mutePhone()
+            toast("صدای گوشی قطع شد؛ صدا فقط از تلویزیون میاد")
+        } else if (!audioOk) {
+            toast("اجازهٔ «ضبط صدا» داده نشده؛ صدا به تلویزیون نمی‌ره")
+        }
         running = true
         instance = this
         Bus.changed()
@@ -336,6 +341,8 @@ class MirrorService : Service() {
                 .build()
             audioRecord = rec
             rec.startRecording()
+            // Capture changes the audio routing on some phones: mute again right after it starts.
+            main.post { if (savedVolume >= 0) forceMute() }
             val chunk = ByteArray(Proto.AUDIO_CHUNK)
             while (!stopping) {
                 val n = rec.read(chunk, 0, chunk.size)
@@ -357,17 +364,50 @@ class MirrorService : Service() {
     private fun mutePhone() {
         try {
             val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
-            savedVolume = am.getStreamVolume(AudioManager.STREAM_MUSIC)
-            am.setStreamVolume(AudioManager.STREAM_MUSIC, 0, 0)
+            savedVolume = am.getStreamVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
         } catch (_: Exception) {
             savedVolume = -1
+            return
+        }
+        forceMute()
+        main.removeCallbacks(keepMuted)
+        main.postDelayed(keepMuted, 700)
+    }
+
+    /**
+     * Mutes the phone's media sound in two ways (mute flag and volume 0). Some phones put
+     * the sound back when audio capture starts or when an app like YouTube resumes, so
+     * this is repeated while mirroring runs.
+     */
+    private fun forceMute() {
+        try {
+            val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            if (Build.VERSION.SDK_INT >= 23 && !am.isStreamMute(AudioManager.STREAM_MUSIC)) {
+                am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_MUTE, 0)
+            }
+            if (am.getStreamVolume(AudioManager.STREAM_MUSIC) > 0) {
+                am.setStreamVolume(AudioManager.STREAM_MUSIC, 0, 0)
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    private val keepMuted = object : Runnable {
+        override fun run() {
+            if (stopping || savedVolume < 0) return
+            forceMute()
+            main.postDelayed(this, 700)
         }
     }
 
     private fun restorePhoneVolume() {
+        main.removeCallbacks(keepMuted)
         if (savedVolume < 0) return
         try {
             val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            if (Build.VERSION.SDK_INT >= 23) {
+                am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_UNMUTE, 0)
+            }
             am.setStreamVolume(AudioManager.STREAM_MUSIC, savedVolume, 0)
         } catch (_: Exception) {
         }

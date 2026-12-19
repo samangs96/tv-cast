@@ -66,6 +66,8 @@ class ReceiverActivity : Activity(), SurfaceHolder.Callback {
     @Volatile
     private var destroyed = false
     private val decoder = VideoDecoder()
+    /** Phones allowed "only this time": until this screen is closed. */
+    private val allowedNow = HashSet<String>()
 
     private var nsd: NsdManager? = null
     private var nsdListener: NsdManager.RegistrationListener? = null
@@ -83,6 +85,7 @@ class ReceiverActivity : Activity(), SurfaceHolder.Callback {
         surfaceView.holder.addCallback(this)
 
         findViewById<TextView>(R.id.name).text = Util.deviceName(this)
+        findViewById<TextView>(R.id.versionText).text = Util.version(this)
         val ips = Util.localIps()
         findViewById<TextView>(R.id.ip).text =
             if (ips.isEmpty()) "به شبکه وصل نیست!" else "IP: " + ips.joinToString("  /  ")
@@ -130,7 +133,7 @@ class ReceiverActivity : Activity(), SurfaceHolder.Callback {
             val info = JSONObject(String(hello.data, Charsets.UTF_8))
             val name = info.optString("name", "?")
             val id = info.optString("id", "")
-            if (!Prefs.isTrustedPhone(this, id)) {
+            if (!Prefs.isTrustedPhone(this, id) && !synchronized(allowedNow) { allowedNow.contains(id) }) {
                 link.send(Proto.WAIT, ByteArray(0))
                 if (!askToAllow(name, id)) {
                     try {
@@ -141,6 +144,11 @@ class ReceiverActivity : Activity(), SurfaceHolder.Callback {
                 }
             }
             link.send(Proto.ACCEPT, ByteArray(0))
+            if (info.optString("kind") == "pair") {
+                // Only a permission check from the phone's device list: keep what is playing.
+                main.post { if (idleView.visibility == View.VISIBLE) statusText.text = "«$name» مجاز شد ✓" }
+                return
+            }
             val old = session
             session = link
             if (old !== link) old?.close()
@@ -228,6 +236,7 @@ class ReceiverActivity : Activity(), SurfaceHolder.Callback {
         val answered = latch.await(60, TimeUnit.SECONDS)
         if (!answered) main.post { dialog?.dismiss() }
         if (answer.get() == 2 && id.isNotEmpty()) Prefs.trustPhone(this, id)
+        if (answer.get() == 1 && id.isNotEmpty()) synchronized(allowedNow) { allowedNow.add(id) }
         return answer.get() > 0
     }
 

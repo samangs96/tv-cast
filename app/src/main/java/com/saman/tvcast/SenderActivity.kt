@@ -54,8 +54,8 @@ class SenderActivity : Activity() {
     /** Something shared from another app, waiting until a TV is chosen. */
     private var pendingShare: (() -> Unit)? = null
     private var askedPerms = false
-    /** TVs we already asked about in this screen, so the question is not repeated. */
-    private val asked = HashSet<String>()
+    /** The TV we are currently asking for permission, if any. */
+    private var pairing: String? = null
     private var userSeeking = false
 
     private lateinit var devicesList: LinearLayout
@@ -75,6 +75,7 @@ class SenderActivity : Activity() {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_sender)
 
+        findViewById<TextView>(R.id.versionText).text = Util.version(this)
         devicesList = findViewById(R.id.devicesList)
         searchText = findViewById(R.id.searchText)
         selectedText = findViewById(R.id.selectedText)
@@ -110,6 +111,14 @@ class SenderActivity : Activity() {
             }
         }
 
+        findViewById<Button>(R.id.btnRefresh).setOnClickListener {
+            stopDiscovery()
+            val keep = selected
+            tvs.clear()
+            keep?.let { tvs[it.host] = it }
+            renderDevices()
+            startDiscovery()
+        }
         findViewById<Button>(R.id.btnSendFile).setOnClickListener { pickVideo() }
         findViewById<Button>(R.id.btnSendLink).setOnClickListener { askLink() }
         findViewById<Button>(R.id.btnMirror).setOnClickListener { startMirrorFlow() }
@@ -228,7 +237,7 @@ class SenderActivity : Activity() {
 
     private fun startDiscovery() {
         if (discovery != null) return
-        searchText.text = "در حال جستجوی تلویزیون…"
+        renderDevices()
         val mgr = getSystemService(Context.NSD_SERVICE) as NsdManager
         nsd = mgr
         val l = object : NsdManager.DiscoveryListener {
@@ -249,7 +258,13 @@ class SenderActivity : Activity() {
                 }
             }
 
-            override fun onServiceLost(info: NsdServiceInfo) {}
+            override fun onServiceLost(info: NsdServiceInfo) {
+                main.post {
+                    val lost = tvs.values.filter { it.name == info.serviceName && it.host != selected?.host }
+                    lost.forEach { tvs.remove(it.host) }
+                    if (lost.isNotEmpty()) renderDevices()
+                }
+            }
         }
         try {
             mgr.discoverServices(Proto.SERVICE_TYPE, NsdManager.PROTOCOL_DNS_SD, l)
@@ -293,16 +308,8 @@ class SenderActivity : Activity() {
                             if (host != null) {
                                 val tv = Tv(si.serviceName, host)
                                 tvs[host] = tv
-                                searchText.text = "تلویزیون پیدا شد ✓"
-                                when {
-                                    selected?.host == host -> select(tv)
-                                    Prefs.isTrustedTv(this@SenderActivity, host) && selected == null -> select(tv)
-                                    Prefs.isTrustedTv(this@SenderActivity, host) -> renderDevices()
-                                    else -> {
-                                        renderDevices()
-                                        if (asked.add(host)) askConnect(tv)
-                                    }
-                                }
+                                if (selected?.host == host) selected = tv
+                                renderDevices()
                             }
                         }
                         resolveNext()
@@ -318,11 +325,45 @@ class SenderActivity : Activity() {
     private fun askConnect(tv: Tv) {
         if (isFinishing) return
         AlertDialog.Builder(this)
-            .setTitle("تلویزیون پیدا شد")
+            .setTitle("اتصال به تلویزیون")
             .setMessage("«${tv.name}»\nIP: ${tv.host}\n\nبه این دستگاه وصل بشم؟")
-            .setPositiveButton("آره، وصل شو") { _, _ -> select(tv) }
+            .setPositiveButton("آره، وصل شو") { _, _ -> pair(tv) }
             .setNegativeButton("نه", null)
             .show()
+    }
+
+    /**
+     * Connects once to the TV so its owner can allow this phone with the remote.
+     * Only when the TV says yes does the TV become the selected one.
+     */
+    private fun pair(tv: Tv) {
+        if (pairing != null) return
+        pairing = tv.host
+        renderDevices()
+        Thread {
+            var error: String? = null
+            try {
+                val s = java.net.Socket()
+                s.connect(java.net.InetSocketAddress(tv.host, Proto.PORT), 5000)
+                Link(s).use { l ->
+                    l.hello(this, "pair") {
+                        main.post { selectedText.text = "روی تلویزیون «${tv.name}» با کنترل «اجازه بده» رو بزن…" }
+                    }
+                }
+            } catch (e: Exception) {
+                error = e.message ?: "وصل نشد"
+            }
+            main.post {
+                pairing = null
+                if (error == null) {
+                    toast("به «${tv.name}» وصل شد ✓")
+                    select(tv)
+                } else {
+                    toast("به «${tv.name}» وصل نشد: $error")
+                    renderDevices()
+                }
+            }
+        }.start()
     }
 
     private fun select(tv: Tv) {
@@ -340,15 +381,24 @@ class SenderActivity : Activity() {
         devicesList.removeAllViews()
         for (tv in tvs.values) {
             val b = Button(this)
-            val mark = if (tv.host == selected?.host) "✔  " else ""
-            b.text = "$mark${tv.name}  (${tv.host})"
+            b.text = when (tv.host) {
+                selected?.host -> "✔  وصل: ${tv.name}\n${tv.host}"
+                pairing -> "⏳  در انتظار تأیید تلویزیون: ${tv.name}\n${tv.host}"
+                else -> "📺  ${tv.name}\n${tv.host}  —  برای اتصال بزن"
+            }
             b.setAllCaps(false)
             b.setOnClickListener {
-                if (Prefs.isTrustedTv(this, tv.host)) select(tv) else askConnect(tv)
+                if (tv.host == selected?.host) toast("الان به همین تلویزیون وصلی") else askConnect(tv)
             }
             devicesList.addView(b)
         }
-        selectedText.text = selected?.let { "انتخاب شده: ${it.name}" } ?: "هنوز تلویزیونی انتخاب نشده"
+        searchText.text = when {
+            tvs.isEmpty() -> "در حال جستجوی تلویزیون… (اپ روی تلویزیون باید باز باشه)"
+            else -> "دستگاه‌های آماده (${tvs.size}): روی هر کدوم بزنی، اول تأیید می‌گیره"
+        }
+        if (pairing == null) {
+            selectedText.text = selected?.let { "وصل به: ${it.name}" } ?: "هنوز به تلویزیونی وصل نیستی؛ از لیست بالا یکی رو انتخاب کن"
+        }
     }
 
     private fun renderQuality() {
