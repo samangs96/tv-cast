@@ -65,7 +65,8 @@ class ReceiverActivity : Activity(), SurfaceHolder.Callback {
     private var surface: android.view.Surface? = null
     @Volatile
     private var destroyed = false
-    private val decoder = VideoDecoder()
+    private val clock = SyncClock()
+    private val decoder = VideoDecoder(clock)
     /** Phones allowed "only this time": until this screen is closed. */
     private val allowedNow = HashSet<String>()
 
@@ -144,6 +145,10 @@ class ReceiverActivity : Activity(), SurfaceHolder.Callback {
                 }
             }
             link.send(Proto.ACCEPT, ByteArray(0))
+            if (info.optString("kind") == "mirror") {
+                clock.reset()
+                clock.audioShiftUs = Prefs.audioShiftMs(this) * 1000L
+            }
             if (info.optString("kind") == "pair") {
                 // Only a permission check from the phone's device list: keep what is playing.
                 main.post { if (idleView.visibility == View.VISIBLE) statusText.text = "«$name» مجاز شد ✓" }
@@ -165,11 +170,16 @@ class ReceiverActivity : Activity(), SurfaceHolder.Callback {
                         val bb = ByteBuffer.wrap(m.data)
                         val pts = bb.long
                         val flags = bb.get().toInt()
+                        clock.observe(pts)
                         decoder.feed(m.data, 9, m.data.size - 9, pts, flags)
                     }
                     Proto.AUDIO -> {
-                        if (pcm == null) pcm = try { PcmPlayer() } catch (_: Exception) { null }
-                        pcm?.write(m.data)
+                        if (m.data.size > 8) {
+                            val pts = ByteBuffer.wrap(m.data).long
+                            clock.observe(pts)
+                            if (pcm == null) pcm = try { PcmPlayer(clock) } catch (_: Exception) { null }
+                            pcm?.write(pts, m.data, 8, m.data.size - 8)
+                        }
                     }
                     Proto.PLAY -> {
                         val j = JSONObject(String(m.data, Charsets.UTF_8))
@@ -389,6 +399,18 @@ class ReceiverActivity : Activity(), SurfaceHolder.Callback {
         when (c) {
             "stop" -> {
                 endSession()
+                return
+            }
+            "avsync:+", "avsync:-" -> {
+                val v = (Prefs.audioShiftMs(this) + if (c.endsWith("+")) 50 else -50).coerceIn(-1000, 1000)
+                Prefs.setAudioShiftMs(this, v)
+                clock.audioShiftUs = v * 1000L
+                val txt = when {
+                    v > 0 -> "صدا $v میلی‌ثانیه دیرتر"
+                    v < 0 -> "صدا ${-v} میلی‌ثانیه زودتر"
+                    else -> "صدا بدون جابه‌جایی"
+                }
+                Toast.makeText(this, txt, Toast.LENGTH_SHORT).show()
                 return
             }
             "vol:+", "vol:-" -> {

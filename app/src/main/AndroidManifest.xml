@@ -67,6 +67,19 @@
             android:foregroundServiceType="mediaProjection|microphone" />
 
         <service
+            android:name=".VolumeKeyService"
+            android:exported="true"
+            android:label="@string/volume_keys_label"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/volume_keys_service" />
+        </service>
+
+        <service
             android:name=".CastService"
             android:exported="false"
             android:foregroundServiceType="mediaPlayback" />

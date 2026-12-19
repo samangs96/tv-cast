@@ -31,7 +31,7 @@ object Proto {
     const val HELLO = 1      // JSON {name, kind}
     const val VCONFIG = 2    // int width, int height
     const val VFRAME = 3     // long ptsUs, byte flags, H.264 data
-    const val AUDIO = 4      // raw PCM, 48 kHz stereo 16-bit
+    const val AUDIO = 4      // long captureTimeUs, then raw PCM, 48 kHz stereo 16-bit
     const val PLAY = 5       // JSON {items:[{url, title, sub?, subMime?}], start}
     const val CMD = 6        // UTF-8 text command
     const val STATUS = 7     // JSON {pos, dur, playing, state}
@@ -109,6 +109,17 @@ class Link(private val socket: Socket) : Closeable {
     }
 
     fun sendText(type: Int, text: String) = send(type, text.toByteArray(Charsets.UTF_8))
+
+    /** Audio chunk stamped with the phone's capture time, so the TV can line it up with the picture. */
+    fun sendAudio(ptsUs: Long, data: ByteArray, len: Int) {
+        synchronized(output) {
+            output.writeByte(Proto.AUDIO)
+            output.writeInt(8 + len)
+            output.writeLong(ptsUs)
+            output.write(data, 0, len)
+            output.flush()
+        }
+    }
 
     fun sendConfig(width: Int, height: Int) {
         synchronized(output) {
@@ -193,6 +204,10 @@ object Prefs {
         set.add(host)
         p(ctx).edit().putStringSet("trustedTvs", set).apply()
     }
+
+    /** On the TV: extra audio delay chosen by the user for mirroring (ms, + = sound later). */
+    fun audioShiftMs(ctx: Context): Int = p(ctx).getInt("audioShiftMs", 0)
+    fun setAudioShiftMs(ctx: Context, v: Int) = p(ctx).edit().putInt("audioShiftMs", v).apply()
 
     fun quality(ctx: Context): Int = p(ctx).getInt("quality", 1)
     fun setQuality(ctx: Context, q: Int) = p(ctx).edit().putInt("quality", q).apply()

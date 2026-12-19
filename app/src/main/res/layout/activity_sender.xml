@@ -280,6 +280,33 @@
                     android:text="🔊 صدای TV +" />
             </LinearLayout>
 
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:text="اگه صدا و تصویر با هم نیستن:"
+                android:textColor="@color/muted" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal">
+
+                <Button
+                    android:id="@+id/btnAudioEarlier"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="صدا زودتر بیاد" />
+
+                <Button
+                    android:id="@+id/btnAudioLater"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="صدا دیرتر بیاد" />
+            </LinearLayout>
+
             <Button
                 android:id="@+id/btnStopMirror"
                 android:layout_width="match_parent"
@@ -313,6 +340,12 @@
 
         <Button
             android:id="@+id/btnQuality"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:textAllCaps="false" />
+
+        <Button
+            android:id="@+id/btnVolumeKeys"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:textAllCaps="false" />

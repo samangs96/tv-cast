@@ -14,6 +14,7 @@ import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioPlaybackCaptureConfiguration
 import android.media.AudioRecord
+import android.media.AudioTimestamp
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
 import android.media.MediaFormat
@@ -344,9 +345,24 @@ class MirrorService : Service() {
             // Capture changes the audio routing on some phones: mute again right after it starts.
             main.post { if (savedVolume >= 0) forceMute() }
             val chunk = ByteArray(Proto.AUDIO_CHUNK)
+            val ts = AudioTimestamp()
+            var framesRead = 0L
             while (!stopping) {
                 val n = rec.read(chunk, 0, chunk.size)
-                if (n > 0) l.send(Proto.AUDIO, chunk, 0, n) else if (n < 0) break
+                if (n < 0) break
+                if (n == 0) continue
+                val frames = (n / 4).toLong()
+                // When the first sample of this chunk was captured, on the same clock the
+                // screen frames are stamped with (monotonic, µs).
+                val ptsUs = if (Build.VERSION.SDK_INT >= 24 &&
+                    rec.getTimestamp(ts, AudioTimestamp.TIMEBASE_MONOTONIC) == AudioRecord.SUCCESS
+                ) {
+                    ts.nanoTime / 1000 + (framesRead - ts.framePosition) * 1_000_000L / Proto.SAMPLE_RATE
+                } else {
+                    System.nanoTime() / 1000 - frames * 1_000_000L / Proto.SAMPLE_RATE
+                }
+                framesRead += frames
+                l.sendAudio(ptsUs, chunk, n)
             }
         } catch (e: Exception) {
             if (!stopping) {
